@@ -6,6 +6,10 @@ Use Bash, Python 3 with PyYAML, jq, ripgrep and ShellCheck. Transaction
 tests use temporary directories and synthetic services. They cover failures
 before and after publication, metadata restore, handoff digests, unexpected
 rule changes and idempotence. They do not exercise provider networking.
+The release scanner checks staged files, tracked and non-ignored working
+files, and available Git history. A match fails the check without printing
+the matching line. Local ignored recovery material stays outside the scan.
+Run on a full checkout to include history beyond a shallow CI clone.
 
 ```bash
 ./scripts/verify.sh

@@ -102,10 +102,10 @@ agent running on the new VPS:
 
 ```text
 Install and configure edge-infra on this fresh VPS.
-Reviewed revision: 4c20cde618da516f69cd27b87a640beb80c30b9f
+Reviewed revision: ef38f15fa41321a0e9b83568b2890419e8651ec6
 Set EDGE_INFRA_REVISION to that exact SHA. Read and follow the full
 installation guide step by step:
-https://raw.githubusercontent.com/atongrun/edge-infra/4c20cde618da516f69cd27b87a640beb80c30b9f/docs/guide/installation.md
+https://raw.githubusercontent.com/atongrun/edge-infra/ef38f15fa41321a0e9b83568b2890419e8651ec6/docs/guide/installation.md
 
 Deploy the complete topology: DediOne-Reality first on TCP 9443,
 DediOne-Trojan on TCP 8443, DediOne-HY2 on UDP 443, and DediOne-HY2-Hop on
@@ -123,7 +123,7 @@ If you prefer to run the installer yourself:
 ```bash
 git clone https://github.com/atongrun/edge-infra.git
 cd edge-infra
-git checkout 4c20cde618da516f69cd27b87a640beb80c30b9f
+git checkout ef38f15fa41321a0e9b83568b2890419e8651ec6
 sudo ./install.sh
 ```
 
@@ -138,7 +138,7 @@ Fetch the exact installation guide for the reviewed revision, then follow it
 step by step:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/atongrun/edge-infra/4c20cde618da516f69cd27b87a640beb80c30b9f/docs/guide/installation.md
+curl -fsSL https://raw.githubusercontent.com/atongrun/edge-infra/ef38f15fa41321a0e9b83568b2890419e8651ec6/docs/guide/installation.md
 ```
 
 After cloning, the same guide is available at
