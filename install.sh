@@ -7,7 +7,7 @@
 #
 # Run from a reviewed checkout:
 #   git clone https://github.com/atongrun/edge-infra.git
-#   cd edge-infra && git checkout ac4f430befe06d59111a42f742a666ffc8b4d27b
+#   cd edge-infra && git checkout 4c20cde618da516f69cd27b87a640beb80c30b9f
 #   sudo ./install.sh
 set -Eeuo pipefail
 

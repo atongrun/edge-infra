@@ -37,6 +37,12 @@ Hosts that predate the `edge-infra-*` unit names run `sing-box.service`,
 and `hy2-port-hopping.service` instead. `scripts/upgrade-sing-box.sh` targets
 that layout. It does not rename units or replace the hopping table.
 
+With Extra installed, the verifier also recognizes an existing six-node
+order with AnyTLS after Trojan and TUIC last. New Extra installations still
+append AnyTLS and TUIC after HY2-Hop. A Cloudflare origin can be present
+without publishing a Cloudflare node. See [maintenance](maintenance.md)
+for the subscription and recovery chain.
+
 The sing-box processes never receive `CAP_NET_ADMIN`. The installer does not enable `nftables.service` and never runs `flush ruleset`.
 
 ## State and trust boundaries

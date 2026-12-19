@@ -2,6 +2,11 @@
 
 ## Repository gates
 
+Use Bash, Python 3 with PyYAML, jq, ripgrep and ShellCheck. Transaction
+tests use temporary directories and synthetic services. They cover failures
+before and after publication, metadata restore, handoff digests, unexpected
+rule changes and idempotence. They do not exercise provider networking.
+
 ```bash
 ./scripts/verify.sh
 ./tests/run.sh
