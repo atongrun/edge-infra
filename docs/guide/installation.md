@@ -206,6 +206,7 @@ sudo edge-infra status
 sudo edge-infra verify
 sudo edge-infra-reality verify
 sudo edge-infra health
+sudo edge-infra doctor
 ```
 
 Confirm the following explicitly:
@@ -228,7 +229,9 @@ Confirm the following explicitly:
 - UFW behavior is understood: an already-active UFW gets scoped rules, while an
   inactive or absent UFW is left unchanged.
 
-The subscription URL is a bearer credential. Display it only to the operator,
+Status output hides the subscription path. Use the installer's final output
+or the private on-host state to retrieve it. The subscription URL is a
+bearer credential. Display it only to the operator,
 do not commit it, and do not paste it into tickets or public logs.
 
 ## 7. External client smoke test

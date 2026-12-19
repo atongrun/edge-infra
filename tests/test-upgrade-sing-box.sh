@@ -107,6 +107,8 @@ activate sing-box.service "$(exec_line "$BIN" "$BIN run -c ${CORE_CONFIGS[0]}")"
 activate sing-box-trojan.service "$(exec_line "$BIN" "$BIN run -c ${CORE_CONFIGS[1]}")"
 activate sing-box-reality.service "$(exec_line "$BIN" "$BIN run -c ${CORE_CONFIGS[2]}")"
 activate sing-box-extra.service "$(exec_line "$BIN" "$BIN run -c $EXTRA_CONFIG")"
+# Exercise Linux architecture detection independently of the test host.
+uname() { [[ $1 == -m ]] && echo x86_64; }
 preflight >"$tmp/preflight" 2>"$tmp/err"
 grep -q 'legacy layout preflight passed' "$tmp/preflight"
 grep -q 'sing-box units: sing-box.service sing-box-trojan.service sing-box-reality.service sing-box-extra.service' "$tmp/preflight"

@@ -107,7 +107,7 @@ load_config() {
     esac
   done < "$CONF"
   valid_domain "$CF_HOSTNAME" || die 'CF_HOSTNAME must be a valid FQDN'
-  CF_HOSTNAME=${CF_HOSTNAME,,}
+  CF_HOSTNAME=$(printf '%s' "$CF_HOSTNAME" | LC_ALL=C tr '[:upper:]' '[:lower:]')
   [[ -n $CF_CERT_NAME ]] || CF_CERT_NAME=$CF_HOSTNAME
   [[ $CF_CERT_NAME =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || die 'CF_CERT_NAME is invalid'
   valid_port "$CF_XRAY_PORT" || die 'CF_XRAY_PORT must be a valid port'

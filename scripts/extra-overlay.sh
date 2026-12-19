@@ -32,6 +32,8 @@ CONFIG_FILE=''
 ASSUME_YES=0
 FORCE=0
 INSTALLING=0
+PUBLISHING=0
+PUBLISH_DIR=''
 WORK_FILES=()
 
 log() { printf '[edge-infra-extra] %s\n' "$*"; }
@@ -133,6 +135,8 @@ write_state() {
 }
 
 acquire_lock() {
+  exec 8>/run/lock/edge-infra-reality.lock
+  flock -n 8 || die 'another Reality operation is running'
   exec 9>/run/lock/edge-infra-extra.lock
   flock -n 9 || die 'another extra overlay operation is running'
 }
@@ -166,12 +170,18 @@ main_chain_order() {
 }
 
 check_extra_subscription() {
-  local file=$1
+  local file=$1 order
   [[ $(grep -c '^- name: 主链路$' "$file") == 1 ]] || die 'main chain group must appear exactly once'
   [[ $(grep -c "^- name: $ANYTLS_NODE\$" "$file") == 1 ]] || die "$ANYTLS_NODE must appear exactly once"
   [[ $(grep -c "^- name: $TUIC_NODE\$" "$file") == 1 ]] || die "$TUIC_NODE must appear exactly once"
-  [[ $(main_chain_order "$file") == "$BASE_ORDER"$'\n'"$ANYTLS_NODE"$'\n'"$TUIC_NODE" ]] \
-    || die 'main chain order must be Reality, Trojan, HY2, HY2-Hop, AnyTLS, TUIC'
+  order=$(main_chain_order "$file")
+  [[ $order == "$BASE_ORDER"$'\n'"$ANYTLS_NODE"$'\n'"$TUIC_NODE" ||
+     $order == $'DediOne-Reality\nDediOne-Trojan\nDediOne-AnyTLS\nDediOne-HY2\nDediOne-HY2-Hop\nDediOne-TUIC' ]] \
+    || die 'unexpected six-node main chain order'
+  local node
+  while IFS= read -r node; do
+    [[ $(grep -Fxc -- "- name: $node" "$file") == 1 ]] || die 'missing or duplicate main-chain node'
+  done <<< "$order"
 }
 
 check_subscription_contract() {
@@ -320,13 +330,19 @@ cleanup_work() {
 
 finish() {
   local status=$?
-  trap - EXIT
+  trap - EXIT INT TERM HUP
+  if ((PUBLISHING)); then
+    if ! restore_publication; then
+      warn "publication restore incomplete; inspect private recovery directory $PUBLISH_DIR"
+      exit 1
+    fi
+  fi
   if ((INSTALLING)); then rollback_partial; fi
   cleanup_work
   exit "$status"
 }
 trap finish EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' INT TERM HUP
 
 install_overlay() {
   ((ASSUME_YES == 1)) || die 'install requires --yes'
@@ -405,6 +421,22 @@ publish_candidate() {
   write_state
 }
 
+# Revert only these two files. Keep the staged candidate available for retry.
+restore_publication() {
+  local target tmp
+  for target in "$SUBSCRIPTION_FILE" "$STATE_FILE"; do
+    tmp=$(mktemp "$(dirname -- "$target")/.extra-restore.XXXXXX") || return 1
+    if [[ $target == "$SUBSCRIPTION_FILE" ]]; then
+      cp -p "$PUBLISH_DIR/before.yaml" "$tmp" || return 1
+    else
+      cp -p "$PUBLISH_DIR/state.env" "$tmp" || return 1
+    fi
+    mv -f "$tmp" "$target" || return 1
+  done
+  cmp -s "$PUBLISH_DIR/before.yaml" "$SUBSCRIPTION_FILE" &&
+    cmp -s "$PUBLISH_DIR/state.env" "$STATE_FILE"
+}
+
 # Publish a staged candidate after out-of-band end-to-end tests passed.
 publish_overlay() {
   require_root
@@ -412,13 +444,22 @@ publish_overlay() {
   acquire_lock
   load_state
   [[ $(sha256_file "$SUBSCRIPTION_FILE") == "$BASELINE_SUBSCRIPTION_SHA256" ]] || die 'subscription changed since install'
+  [[ -f $STATE_DIR/subscription.candidate.yaml && ! -L $STATE_DIR/subscription.candidate.yaml ]] || die 'missing candidate'
+  [[ -f $SUBSCRIPTION_FILE && ! -L $SUBSCRIPTION_FILE ]] || die 'unsafe subscription'
   local staged
   staged=$(mktemp "$(dirname -- "$SUBSCRIPTION_FILE")/.extra-new.XXXXXX")
   WORK_FILES+=("$staged")
   install -m 0600 "$STATE_DIR/subscription.candidate.yaml" "$staged"
+  PUBLISH_DIR=$(mktemp -d "$STATE_DIR/publication.XXXXXXXX")
+  cp -p "$SUBSCRIPTION_FILE" "$PUBLISH_DIR/before.yaml"
+  cp -p "$STATE_FILE" "$PUBLISH_DIR/state.env"
+  [[ $(sha256_file "$PUBLISH_DIR/before.yaml") == "$BASELINE_SUBSCRIPTION_SHA256" ]] || die 'subscription changed while staging'
+  cmp -s "$STATE_FILE" "$PUBLISH_DIR/state.env" || die 'state changed while staging'
+  PUBLISHING=1
   publish_candidate "$staged"
-  rm -f "$STATE_DIR/subscription.candidate.yaml"
   verify_overlay
+  PUBLISHING=0
+  rm -f "$STATE_DIR/subscription.candidate.yaml"
   log 'published AnyTLS and TUIC nodes'
 }
 
@@ -430,7 +471,7 @@ status_overlay() {
     ENABLED "$(systemctl is-enabled "$UNIT_NAME" 2>/dev/null || true)" \
     ANYTLS_TCP_PORT "$ANYTLS_PORT" \
     TUIC_UDP_PORT "$TUIC_PORT" \
-    SUBSCRIPTION "$SUBSCRIPTION_FILE"
+    SUBSCRIPTION 'configured (path hidden)'
 }
 
 verify_overlay() {
@@ -445,9 +486,12 @@ verify_overlay() {
     ufw status | grep -Fq "$UFW_COMMENT_ANYTLS" || die 'AnyTLS UFW rule missing'
     ufw status | grep -Fq "$UFW_COMMENT_TUIC" || die 'TUIC UFW rule missing'
   fi
-  if [[ ! -f $STATE_DIR/subscription.candidate.yaml ]]; then
+  if (( PUBLISHING )) || [[ ! -f $STATE_DIR/subscription.candidate.yaml ]]; then
     check_extra_subscription "$SUBSCRIPTION_FILE"
     [[ $(sha256_file "$SUBSCRIPTION_FILE") == "$INSTALLED_SUBSCRIPTION_SHA256" ]] || die 'subscription changed after install'
+  else
+    [[ $(sha256_file "$SUBSCRIPTION_FILE") == "$BASELINE_SUBSCRIPTION_SHA256" ]] || die 'staged subscription is no longer at baseline'
+    check_extra_subscription "$STATE_DIR/subscription.candidate.yaml"
   fi
   local unit
   for unit in sing-box.service sing-box-trojan.service sing-box-reality.service nginx.service; do
@@ -463,6 +507,8 @@ rollback_overlay() {
   ((ASSUME_YES == 1)) || die 'rollback requires --yes'
   acquire_lock
   load_state
+  [[ -f $BACKUP_DIR/subscription.yaml && ! -L $BACKUP_DIR/subscription.yaml &&
+     $(sha256_file "$BACKUP_DIR/subscription.yaml") == "$BASELINE_SUBSCRIPTION_SHA256" ]] || die 'invalid subscription backup'
   if [[ -f $SUBSCRIPTION_FILE && $(sha256_file "$SUBSCRIPTION_FILE") != "$INSTALLED_SUBSCRIPTION_SHA256" && $FORCE == 0 ]]; then
     die 'subscription changed after extra install; inspect it or use --force intentionally'
   fi

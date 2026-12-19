@@ -7,3 +7,4 @@ for test_file in "$repo_root"/tests/test-*.sh; do
   printf '==> %s\n' "${test_file##*/}"
   "$test_file"
 done
+python3 "$repo_root/tests/maintenance.py"
