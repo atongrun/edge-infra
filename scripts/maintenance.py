@@ -146,11 +146,23 @@ def atomic(path, data):
         Path(name).unlink(missing_ok=True)
 
 
-def private_dir(path):
-    path.mkdir(mode=0o700, exist_ok=True)
+def check_private_dir(path):
+    if not path.exists() and not path.is_symlink():
+        parent = path.parent.lstat()
+        require(path.parent.resolve() == path.parent and stat.S_ISDIR(parent.st_mode) and
+                parent.st_uid == os.geteuid() and not parent.st_mode & 0o022 and
+                os.access(path.parent, os.W_OK | os.X_OK), 'unsafe maintenance parent directory')
+        return
     st = path.lstat()
     require(path.resolve() == path and stat.S_ISDIR(st.st_mode) and
-            st.st_uid == os.geteuid() and not st.st_mode & 0o077, 'unsafe private directory')
+            st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700,
+            'maintenance directory must be a private directory with mode 0700')
+
+
+def private_dir(path):
+    check_private_dir(path)
+    path.mkdir(mode=0o700, exist_ok=True)
+    check_private_dir(path)
 
 
 def encoded(obj):
@@ -307,10 +319,13 @@ def verify_legacy():
         run(HERE / tool, 'verify', timeout=60)
     print('Local checks passed. Verify external traffic separately.')
 
+
 def operational(command, args):
     require(not BASE.exists() and not BASE.is_symlink(), 'legacy operation on a managed installation')
     require(not (CF / 'subscription-transaction.env').exists() and
             not (STATE / 'edge-infra-sing-box-upgrade').exists(), 'pending transaction')
+    check_private_dir(HISTORY)
+    check_private_dir(RECORD.parent)
     path = subscription_path()
     old = current()
     live = read(path, False)
@@ -336,6 +351,7 @@ def operational(command, args):
         require(len(args) in (1, 2) and args[1:] in ([], ['--yes']) and
                 re.fullmatch('metadata-[a-zA-Z0-9_-]+', args[0]), 'usage: restore SNAPSHOT [--yes]')
         src = HISTORY / args[0]
+        check_private_dir(src)
         manifest = json.loads(read(src / 'manifest.json'))
         require(digest(live) == manifest['subscription'], 'live subscription changed since snapshot')
         hashes = manifest['files']

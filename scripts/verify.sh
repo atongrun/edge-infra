@@ -34,17 +34,25 @@ if git ls-files | grep -E '(^|/)[^/]*\.env$|(^|/)secrets\.[^/]+$' | grep -vE '\.
   exit 1
 fi
 
-if grep -RInE --exclude-dir=.git --exclude=verify.sh \
-  '(BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY|gh[opsu]_[A-Za-z0-9]{20,}|Bearer[[:space:]]+[A-Za-z0-9._-]{20,}|api[_-]?token[[:space:]]*[:=][[:space:]]*[A-Za-z0-9._-]{16,}|188\.255\.|edge\.atong\.run|sub\.atong\.run)' .; then
-  echo 'Potential secret found' >&2
-  exit 1
-fi
-
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  if git log -p --all -- . | grep -E '(BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY|gh[opsu]_[A-Za-z0-9]{20,}|188\.255\.|edge\.atong\.run|sub\.atong\.run)'; then
-    echo 'Potential secret found in Git history' >&2
+# Check publishable content, including staged-only changes and new source.
+# Private, ignored working files are deliberately outside the release tree.
+# Never echo a match, even on a failed build.
+pattern='(BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY|gh[opsu]_[A-Za-z0-9]{20,}|Bearer[[:space:]]+[A-Za-z0-9._-]{20,}|api[_-]?token[[:space:]]*[:=][[:space:]]*[A-Za-z0-9._-]{16,}|188\.255\.|edge\.atong\.run|sub\.atong\.run)'
+check_files() {
+  if git grep --quiet -I -E "$@" -e "$pattern" -- .; then
+    echo 'Potential secret in staged or publishable files' >&2
     exit 1
+  else
+    rc=$?
+    [ "$rc" -eq 1 ] || exit "$rc"
   fi
+}
+check_files --cached
+check_files --untracked --exclude-standard
+history=$(git log --all -1 --format=%H -G "$pattern" -- .)
+if [ -n "$history" ]; then
+  echo 'Potential secret in Git history' >&2
+  exit 1
 fi
 
 echo 'Repository and secret checks passed'

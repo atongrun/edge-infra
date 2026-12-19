@@ -79,6 +79,22 @@ class TestMaintenance(unittest.TestCase):
                               lambda: m.require(False, 'injected failure'))
         self.assertEqual(m.current(), before)
 
+    def test_preview_refuses_exposed_snapshot_dir_without_modifying_it(self):
+        before = m.current()
+        m.HISTORY.mkdir()
+        m.HISTORY.chmod(0o755)
+        with self.assertRaisesRegex(m.Refusal, '0700'):
+            m.operational('adopt', [])
+        self.assertEqual(m.HISTORY.stat().st_mode & 0o777, 0o755)
+        self.assertFalse(m.RECORD.parent.exists())
+        self.assertEqual(m.current(), before)
+        self.assertEqual(list(m.HISTORY.iterdir()), [])
+
+    def test_preview_refuses_a_dangling_link(self):
+        m.HISTORY.symlink_to(self.files / 'missing')
+        with self.assertRaises(m.Refusal):
+            m.operational('adopt', [])
+
     def test_broken_handoff_and_damaged_history(self):
         with self.assertRaises(m.Refusal):
             m.check_chain(self.path, m.digest(self.base))
