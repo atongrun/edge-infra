@@ -35,6 +35,8 @@ TRAFFIC_SNIPPET=$TRAFFIC_SNIPPET_DIR/subscription-userinfo.conf
 REALITY_STATE_FILE=/var/lib/edge-infra-reality/state.env
 REALITY_CLI_PATH=/usr/local/sbin/edge-infra-reality
 CF_STATE_FILE=/var/lib/edge-infra-cloudflare/state.env
+EXTRA_STATE_FILE=/var/lib/edge-infra-extra/state.env
+NOWHERE_STATE_FILE=/var/lib/edge-infra-nowhere/state.env
 CERT_HOOK=/etc/letsencrypt/renewal-hooks/deploy/edge-infra
 SUB_ROOT=/var/www/edge-infra-subscription
 ACME_ROOT=/var/www/edge-infra-acme
@@ -57,6 +59,12 @@ Usage:
   edge-infra status
   edge-infra verify
   edge-infra health
+  edge-infra doctor
+  edge-infra subscription
+  edge-infra adopt [--yes]
+  edge-infra backup
+  edge-infra restore SNAPSHOT [--yes]
+  edge-infra upgrade preflight|upgrade|commit|rollback [--yes]
   edge-infra rollback --yes [--force]
   edge-infra uninstall --yes [--force]
 
@@ -238,6 +246,9 @@ preflight_internal() {
   check_public_ipv4 || die "PUBLIC_IPV4 must be a globally routable IPv4 address"
 
   [[ ! -e $STATE_FILE ]] || die "edge-infra state already exists; use status or uninstall"
+  for overlay in "$REALITY_STATE_FILE" "$EXTRA_STATE_FILE" "$CF_STATE_FILE" "$NOWHERE_STATE_FILE"; do
+    check_path_absent "$overlay"
+  done
   check_path_absent "$ETC_DIR"
   check_path_absent "$RUNTIME_ROOT"
   check_path_absent "$CLI_PATH"
@@ -366,6 +377,8 @@ install_project_tooling() {
   install -m 0755 "$PROJECT_ROOT/bin/edge-infra" "$INSTALLED_PROJECT_ROOT/bin/edge-infra"
   install -m 0755 "$PROJECT_ROOT/scripts/hopping-stop.sh" "$INSTALLED_PROJECT_ROOT/scripts/hopping-stop.sh"
   install -m 0755 "$PROJECT_ROOT/scripts/traffic-header.sh" "$INSTALLED_PROJECT_ROOT/scripts/traffic-header.sh"
+  install -m 0755 "$PROJECT_ROOT/scripts/maintenance.py" "$INSTALLED_PROJECT_ROOT/scripts/maintenance.py"
+  install -m 0755 "$PROJECT_ROOT/scripts/cloudflare-overlay.sh" "$INSTALLED_PROJECT_ROOT/scripts/cloudflare-overlay.sh"
   install -m 0755 "$PROJECT_ROOT/bin/edge-infra" "$CLI_PATH"
   install -m 0755 "$PROJECT_ROOT/scripts/traffic-header.sh" "$TRAFFIC_CLI_PATH"
 }
@@ -526,6 +539,8 @@ write_manifest() {
     "$INSTALLED_PROJECT_ROOT/versions.env"
     "$INSTALLED_PROJECT_ROOT/scripts/hopping-stop.sh"
     "$INSTALLED_PROJECT_ROOT/scripts/traffic-header.sh"
+    "$INSTALLED_PROJECT_ROOT/scripts/maintenance.py"
+    "$INSTALLED_PROJECT_ROOT/scripts/cloudflare-overlay.sh"
     "$ETC_DIR/traffic.env"
     "$TRAFFIC_CLI_PATH"
   )
@@ -583,8 +598,12 @@ install_cmd() {
   install -d -m 0700 "$BACKUP_ROOT"
   snapshot_host
   write_state
+  # ERR alone misses explicit exit from die. Keep EXIT armed through verification.
+  trap 'install_failed "$LINENO" "$?"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   cp "$STATE_FILE" "$BACKUP_DIR/preinstall-state.env"
-  trap 'install_failed "$LINENO"' ERR
 
   install_packages
   INSTALL_PHASE=packages
@@ -600,19 +619,21 @@ install_cmd() {
   configure_certificate_and_nginx
   add_service_ufw_rules
   start_services
-  INSTALL_PHASE=complete
+  INSTALL_PHASE=verifying
   write_state
   write_manifest
-  trap - ERR
-  verify_internal
+  verify_internal verifying
+  INSTALL_PHASE=complete
+  write_state
+  trap - EXIT INT TERM HUP
   log "installation complete"
   log "subscription URL: https://$SUB_DOMAIN/$SUBSCRIPTION_FILE"
   log "secrets remain root-only at $ETC_DIR/secrets.env"
 }
 
 install_failed() {
-  local line=$1
-  trap - ERR
+  local line=$1 status=$2
+  trap - EXIT INT TERM HUP
   set +e
   warn "install failed near line $line; rolling back only edge-infra managed objects"
   if [[ -n ${DOWNLOAD_TMPDIR:-} ]]; then
@@ -622,7 +643,8 @@ install_failed() {
   if [[ -f $STATE_FILE ]]; then
     rollback_internal 1
   fi
-  exit 1
+  if (( status == 0 )); then status=1; fi
+  exit "$status"
 }
 
 manifest_changed() {
@@ -636,7 +658,7 @@ safe_remove_tree() {
   [[ $path == "$expected" ]] || die "refusing unexpected removal target: $path"
   [[ $path != / && $path != /etc && $path != /usr && $path != /var ]] || die "refusing broad removal target"
   [[ ! -L $path ]] || die "refusing recursive removal of symlink: $path"
-  [[ -e $path ]] && rm -rf -- "$path"
+  if [[ -e $path ]]; then rm -rf -- "$path"; fi
 }
 
 rollback_internal() {
@@ -648,6 +670,7 @@ rollback_internal() {
   if [[ -e $REALITY_STATE_FILE ]]; then
     die "Reality overlay is installed; run '$REALITY_CLI_PATH rollback --yes' before base rollback"
   fi
+  [[ ! -e $EXTRA_STATE_FILE && ! -e $NOWHERE_STATE_FILE ]] || die "remove optional overlays before base rollback"
   if (( automatic == 0 && FORCE == 0 )) && [[ $INSTALL_PHASE == complete && ! -f $MANIFEST_FILE ]]; then
     die "managed-file manifest is missing; refusing rollback without --force"
   fi
@@ -735,7 +758,7 @@ status_cmd() {
     INSTALL_PHASE "$INSTALL_PHASE" \
     EDGE_DOMAIN "$EDGE_DOMAIN" \
     SUB_DOMAIN "$SUB_DOMAIN" \
-    SUBSCRIPTION "https://$SUB_DOMAIN/$SUBSCRIPTION_FILE" \
+    SUBSCRIPTION "configured (URL hidden)" \
     INTERFACE "$NETWORK_INTERFACE" \
     HOPPING_PORTS "$HOP_PORT_START-$HOP_PORT_END/udp" \
     TROJAN_PORT "$TROJAN_PORT/tcp" \
@@ -753,7 +776,7 @@ status_cmd() {
 
 verify_internal() {
   load_state
-  [[ $INSTALL_PHASE == complete ]] || die "installation phase is not complete: $INSTALL_PHASE"
+  [[ $INSTALL_PHASE == "${1:-complete}" ]] || die "unexpected installation phase: $INSTALL_PHASE"
   [[ -x $SING_BOX_ROOT/current/sing-box ]] || die "sing-box binary is missing"
   [[ $(readlink -f "$SING_BOX_ROOT/current") == "$SING_BOX_ROOT/$SING_BOX_VERSION" ]] \
     || die "sing-box current symlink points to an unexpected target"
@@ -761,7 +784,7 @@ verify_internal() {
   [[ $(readlink /usr/local/bin/sing-box) == "$SING_BOX_ROOT/current/sing-box" ]] || \
     die "sing-box command symlink points to an unexpected target"
   [[ -f $MANIFEST_FILE ]] || die "managed-file manifest is missing"
-  sha256sum --check --quiet "$MANIFEST_FILE" || die "managed file checksum verification failed"
+  verify_manifest
   [[ $(stat -c '%a' "$ETC_DIR/secrets.env") == 600 ]] || die "secrets.env permission must be 600"
   [[ $(stat -c '%a' "$SUB_ROOT/$SUBSCRIPTION_FILE") == 640 ]] || die "subscription permission must be 640"
   [[ $(stat -c '%U:%G' "$SUB_ROOT/$SUBSCRIPTION_FILE") == root:www-data ]] || die "subscription owner must be root:www-data"
@@ -802,10 +825,25 @@ verify_cmd() {
   verify_internal
 }
 
+# Keep the immutable base manifest intact. Only the registered subscription
+# may advance through the verified base -> Reality -> optional Extra chain.
+verify_manifest() {
+  if [[ ! -e $REALITY_STATE_FILE ]]; then
+    sha256sum --check --quiet "$MANIFEST_FILE" >/dev/null 2>&1 || die 'managed file checksum verification failed'
+    return
+  fi
+  local sub="$SUB_ROOT/$SUBSCRIPTION_FILE" original
+  original=$(awk -v f="$sub" 'substr($0,67)==f {print $1}' "$MANIFEST_FILE")
+  [[ $original =~ ^[a-f0-9]{64}$ ]] || die 'missing or duplicate base subscription record'
+  printf '%s\n' "$sub" | python3 -I "$PROJECT_ROOT/scripts/maintenance.py" check-chain "$original" || die 'subscription chain verification failed'
+  awk -v f="$sub" 'substr($0,67)!=f' "$MANIFEST_FILE" |
+    sha256sum --check --quiet - >/dev/null 2>&1 || die 'managed file checksum verification failed'
+}
+
 verify_optional_reality() {
   local state=$1 cli=$2
   if [[ -e $state ]]; then
-    [[ -x $cli ]] || die "Reality state exists but its verifier is missing"
+    [[ -x $cli ]] || die "overlay state exists but its verifier is missing"
     "$cli" verify
   fi
 }
@@ -829,12 +867,32 @@ health_cmd() {
     nstat -az UdpRcvbufErrors UdpSndbufErrors
   fi
   verify_optional_reality /var/lib/edge-infra-reality/state.env /usr/local/sbin/edge-infra-reality
+  verify_optional_reality "$EXTRA_STATE_FILE" /usr/local/sbin/edge-infra-extra
+  verify_optional_reality "$NOWHERE_STATE_FILE" /usr/local/sbin/edge-infra-nowhere
+  verify_optional_reality "$CF_STATE_FILE" "$PROJECT_ROOT/scripts/cloudflare-overlay.sh"
   log "health passed; external Mihomo client testing is still required"
 }
 
 main() {
   local command=${1:-help}
   (($# == 0)) || shift
+  case "$command" in
+    doctor|subscription|adopt|backup|restore)
+      require_root
+      exec python3 -I "$PROJECT_ROOT/scripts/maintenance.py" "$command" "$@"
+      ;;
+    upgrade)
+      require_root
+      [[ ! -e $STATE_FILE && -x $PROJECT_ROOT/scripts/upgrade-sing-box.sh ]] || die 'upgrade requires a reviewed legacy layout'
+      exec "$PROJECT_ROOT/scripts/upgrade-sing-box.sh" "$@"
+      ;;
+    status|verify|health)
+      if [[ ! -e $STATE_FILE && -e /var/lib/edge-infra-adopted/record.json ]]; then
+        require_root
+        exec python3 -I "$PROJECT_ROOT/scripts/maintenance.py" "$command" "$@"
+      fi
+      ;;
+  esac
   parse_options "$@"
   case "$command" in
     help) usage ;;

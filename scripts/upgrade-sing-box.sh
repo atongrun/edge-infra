@@ -254,6 +254,11 @@ start_upgrade() {
   echo 'upgrade running; independent rollback timer remains armed for 15 minutes'
   echo 'Run external acceptance, then explicitly run upgrade-sing-box.sh commit --yes.'
 }
+verify_running_binary() {
+  local pid
+  pid=$(systemctl show "$1" -p MainPID --value)
+  [[ $pid =~ ^[1-9][0-9]*$ && /proc/$pid/exe -ef $BIN ]] || die "service is not running the installed binary: $1"
+}
 finish_upgrade() {
   [[ -f $STATE/backup && -f $STATE/timer ]] || die 'no pending upgrade transaction'
   local backup timer s
@@ -265,7 +270,10 @@ finish_upgrade() {
     load_transaction_lists "$backup"
     sha256sum -c "$backup/before.sha256" >/dev/null || die 'configuration changed during upgrade'
     [[ $(sha256sum "$BIN" | awk '{print $1}') == "$(cat "$STATE/target.sha256")" ]] || die 'running target binary changed'
-    for s in "${SERVICES[@]}"; do systemctl is-active --quiet "$s" || die "inactive service: $s"; done
+    for s in "${SERVICES[@]}"; do
+      systemctl is-active --quiet "$s" || die "inactive service: $s"
+      verify_running_binary "$s"
+    done
     for s in "${PRESERVE_UNITS[@]}"; do systemctl is-active --quiet "$s" || die "inactive companion: $s"; done
   else
     "$backup/rollback.sh"

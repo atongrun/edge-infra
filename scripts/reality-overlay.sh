@@ -234,6 +234,10 @@ EOF
 check_main_chain() {
   local file=$1 actual_order expected_order
   [[ $(grep -c '^- name: 主链路$' "$file") == 1 ]] || die 'main chain group must appear exactly once'
+  local name
+  for name in DediOne-Reality DediOne-Trojan DediOne-HY2 DediOne-HY2-Hop; do
+    [[ $(grep -Fxc -- "- name: $name" "$file") == 1 ]] || die 'missing or duplicate core node'
+  done
   ! grep -Eq '^- name: (PROXY|Proxies|OpenAI)$' "$file" || die 'legacy nested groups remain'
   ! grep -Eq '^-[^#]*,(PROXY|Proxies|OpenAI)(,|$)' "$file" || die 'legacy rule targets remain'
 
@@ -251,6 +255,10 @@ check_main_chain() {
   # The independent AnyTLS/TUIC overlay appends two nodes after HY2-Hop.
   if grep -Eq '^- name: DediOne-(AnyTLS|TUIC)$' "$file"; then
     [[ -f $EXTRA_STATE_FILE ]] || die 'AnyTLS/TUIC nodes exist without extra overlay state'
+    [[ $(grep -c '^- name: DediOne-AnyTLS$' "$file") == 1 && $(grep -c '^- name: DediOne-TUIC$' "$file") == 1 ]] || die 'missing or duplicate extra node'
+    if [[ $actual_order == $'DediOne-Reality\nDediOne-Trojan\nDediOne-AnyTLS\nDediOne-HY2\nDediOne-HY2-Hop\nDediOne-TUIC' ]] && ! grep -q '^- name: DediOne-Cloudflare$' "$file"; then
+      return 0
+    fi
     expected_order+=$'\nDediOne-AnyTLS\nDediOne-TUIC'
   fi
   [[ $actual_order == "$expected_order" ]] || die 'main chain order must be Reality, Trojan, HY2, HY2-Hop'
@@ -436,7 +444,7 @@ status_overlay() {
     TCP_PORT "$REALITY_PORT" \
     TARGET "$REALITY_TARGET" \
     SERVER_NAME "$REALITY_SERVER_NAME" \
-    SUBSCRIPTION "$SUBSCRIPTION_FILE"
+    SUBSCRIPTION 'configured (path hidden)'
 }
 
 verify_overlay() {
@@ -471,6 +479,7 @@ simplify_groups() {
   ((ASSUME_YES == 1)) || die 'simplify requires --yes'
   acquire_lock
   [[ ! -e $CF_STATE_FILE ]] || die 'Cloudflare overlay is installed; remove it before changing the main chain'
+  [[ ! -e $EXTRA_STATE_FILE ]] || die 'roll back the extra overlay before rewriting the chain'
   load_state
 
   local current_hash policy_backup staged
@@ -516,6 +525,8 @@ rollback_overlay() {
   [[ ! -e $CF_STATE_FILE ]] || die 'Cloudflare overlay is installed; remove it before Reality rollback'
   [[ ! -e $EXTRA_STATE_FILE ]] || die 'AnyTLS/TUIC overlay is installed; roll it back before Reality rollback'
   load_state
+  [[ -f $BACKUP_DIR/subscription.yaml && ! -L $BACKUP_DIR/subscription.yaml &&
+     $(sha256_file "$BACKUP_DIR/subscription.yaml") == "$BASELINE_SUBSCRIPTION_SHA256" ]] || die 'invalid subscription backup'
   if [[ -f $SUBSCRIPTION_FILE && $(sha256_file "$SUBSCRIPTION_FILE") != "$INSTALLED_SUBSCRIPTION_SHA256" && $FORCE == 0 ]]; then
     die 'subscription changed after Reality install; inspect it or use --force intentionally'
   fi
