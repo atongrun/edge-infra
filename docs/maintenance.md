@@ -34,6 +34,11 @@ From the reviewed checkout, preview first.
 sudo ./bin/edge-infra adopt
 ```
 
+The preview checks directories before planning any writes. The registration
+and maintenance snapshot directories must be real root-owned directories
+with mode 0700. If absent, their parent must be trusted and writable by
+root. Check existing ownership and usage before changing permissions.
+
 The command checks the existing Reality and Extra state, private recovery
 files and operator-owned live subscription. Supported live directories are
 `/var/www/sub`, `/var/www/subscription` and `/var/www/edge-infra-subscription`.
